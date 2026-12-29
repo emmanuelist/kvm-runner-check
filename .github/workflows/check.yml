@@ -1,0 +1,68 @@
+name: check
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  raw:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        try: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          grep -m1 'model name' /proc/cpuinfo; uname -r; ls -l /dev/kvm
+          gcc -O2 -Wall -pthread -o two_cpus raw/two_cpus.c
+          sudo timeout 60 ./two_cpus | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - run: git clone -q --depth 1 --branch v0.1.26 https://github.com/boxd-sh/virtax src
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            src/target
+          key: vmm-0.1.26-${{ hashFiles('monitor/**') }}
+          restore-keys: vmm-0.1.26-
+      - run: python3 monitor/apply.py src
+      - name: Set up the toolchain, as a release's build does
+        working-directory: src
+        run: ./setup --release
+      - name: Build the monitor
+        working-directory: src
+        run: |
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+          VIRTAX_RELEASE=0.1.26 VIRTAX_COMMIT=$(git rev-parse HEAD) cargo build --release --locked --package virtax-vmm --bin virtax-vmm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vmm
+          path: src/target/release/virtax-vmm
+          retention-days: 3
+  virtax:
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: vmm
+          path: built
+      - run: ./test/virtax.sh
+      - name: Logs
+        if: failure()
+        run: |
+          sudo journalctl --no-pager -n 120 -u 'virtax-*' -o cat | cut -c1-400 || true
+          sudo dmesg | tail -30

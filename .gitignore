@@ -1,0 +1,9 @@
+built/
+shop
+two_cpus
+cluster.toml
+.virtax-state/
+SHA256SUMS
+virtax-install-*
+nodes.txt
+__pycache__/
