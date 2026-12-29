@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Installs virtax on this disposable host, puts the changed monitor in place, and runs the shop with and without a hold.
 set -euo pipefail
+trap 'echo "stopped at line $LINENO: $BASH_COMMAND"' ERR
 cd "$(dirname "$0")/.."
 version=0.1.26 releases=https://storage.googleapis.com/virtax-releases
 group() { echo "::endgroup::"; echo "::group::$*"; }
@@ -50,8 +51,10 @@ machine=$(vx machine create "$boot" --name shop --cpus 2 --memory 1G --json -- s
 timeout 120 vx machine wait "$machine" running
 vx machine fs write "$machine" /shop --input shop
 vx machine exec "$machine" -- chmod 755 /shop
-pid=$(pgrep -f virtax-vmm | while read -r p; do sudo grep -aq "vx-hold-$p" /proc/net/unix && echo "$p"; done | tail -1)
-[ -n "$pid" ] || { echo "no monitor listens"; pgrep -af virtax-vmm; sudo grep -a vx-hold /proc/net/unix; exit 1; }
+# Only a monitor whose machine runs listens, and this host has one machine.
+pid=$(sudo cat /proc/net/unix | { grep -aoE 'vx-hold-[0-9]+' || true; } | sort -u | sed 's/vx-hold-//')
+[ "$(wc -w <<<"$pid")" = 1 ] || { echo "FAIL: expected one monitor to listen, found: '$pid'"; pgrep -af virtax-vmm || true; exit 1; }
+echo "the machine's monitor is process $pid"
 ask() { python3 test/ask.py "$pid" "$@"; }
 shop() { timeout 100 vx machine exec "$machine" -- /shop "$1"; }
 
